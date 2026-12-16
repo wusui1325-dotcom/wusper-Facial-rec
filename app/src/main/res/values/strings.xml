@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Wusper Facial Rec</string>
+    <string name="accessibility_service_label">Wusper Facial Rec 透明框選層</string>
+    <string name="accessibility_service_description">僅用於在螢幕上方繪製觸控穿透、不淡色的透明人臉／人形框選層，不會讀取或上傳任何輸入內容。</string>
+</resources>

@@ -14,6 +14,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.wusper.facial.rec.BuildConfig
 import com.wusper.facial.rec.capture.ScreenScanService
+import com.wusper.facial.rec.model.PerformanceMode
 import com.wusper.facial.rec.state.ScannerState
 
 class MainActivity : ComponentActivity() {
@@ -144,9 +146,11 @@ private fun MainScreen(
     val isAccessibilityEnabled by ScannerState.isAccessibilityEnabled.collectAsState()
     val isScanning by ScannerState.isScanning.collectAsState()
     val isPaused by ScannerState.isPaused.collectAsState()
+    val isIdleSaving by ScannerState.isIdleSaving.collectAsState()
     val detectFaces by ScannerState.detectFaces.collectAsState()
     val detectBodies by ScannerState.detectBodies.collectAsState()
     val showHud by ScannerState.showHud.collectAsState()
+    val perfMode by ScannerState.performanceMode.collectAsState()
     val targetCount by ScannerState.targetCount.collectAsState()
     val lastLatencyMs by ScannerState.lastLatencyMs.collectAsState()
 
@@ -172,7 +176,7 @@ private fun MainScreen(
                     color = Color.White,
                 )
                 Text(
-                    text = "v${BuildConfig.VERSION_NAME} · 0.05s 即時人臉／人形框選",
+                    text = "v${BuildConfig.VERSION_NAME} · 低耗高效人像／多人形即時框選",
                     fontSize = 13.sp,
                     color = Color(0xFF94A3B8),
                 )
@@ -180,6 +184,7 @@ private fun MainScreen(
             StatusPill(
                 label = when {
                     isScanning && isPaused -> "已暫停"
+                    isScanning && isIdleSaving -> "靜止省電"
                     isScanning -> "掃描中"
                     else -> "待機"
                 },
@@ -187,7 +192,7 @@ private fun MainScreen(
             )
         }
 
-        // Live stats when running
+        // Live telemetry when running
         if (isScanning) {
             SectionCard {
                 Row(
@@ -196,7 +201,7 @@ private fun MainScreen(
                 ) {
                     MetricItem("偵測目標", "$targetCount")
                     MetricItem("單幀耗時", "${lastLatencyMs} ms")
-                    MetricItem("掃描頻率", "0.05 s")
+                    MetricItem("掃描週期", "${perfMode.scanIntervalMs} ms")
                 }
             }
         }
@@ -217,7 +222,7 @@ private fun MainScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "使用 TYPE_ACCESSIBILITY_OVERLAY，確保觸控完全穿透且畫面不淡色。",
+                        text = "TYPE_ACCESSIBILITY_OVERLAY，觸控完全穿透且畫面不淡色。",
                         fontSize = 12.sp,
                         color = Color(0xFF94A3B8),
                     )
@@ -257,7 +262,7 @@ private fun MainScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "保持前景掃描存活，並可直接從通知列暫停／停止。",
+                        text = "前景常駐通知，可直接暫停／繼續與停止掃描。",
                         fontSize = 12.sp,
                         color = Color(0xFF94A3B8),
                     )
@@ -283,7 +288,7 @@ private fun MainScreen(
         // Step 3: Main Scan Action
         SectionCard {
             Text(
-                text = "3. 畫面掃描（每 0.05 秒）",
+                text = "3. 畫面掃描（${perfMode.scanIntervalMs} ms）",
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Color.White,
@@ -291,7 +296,7 @@ private fun MainScreen(
             Spacer(Modifier.height(6.dp))
             Text(
                 text = if (isAccessibilityEnabled) {
-                    "點擊開始後授權螢幕擷取，切換到你的網頁即可即時框出像人的目標。"
+                    "畫面靜止時自動進入低耗省電，畫面一有變化立即以 ${perfMode.scanIntervalMs}ms 反應。"
                 } else {
                     "請先完成步驟 1 開啟無障礙服務，再開始掃描。"
                 },
@@ -312,31 +317,77 @@ private fun MainScreen(
                 ),
             ) {
                 Text(
-                    text = if (isScanning) "停止掃描" else "開始 0.05s 掃描",
+                    text = if (isScanning) "停止掃描" else "開始掃描",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                 )
             }
         }
 
+        // Performance Mode Selector
+        SectionCard {
+            Text(
+                text = "效能與能耗模式",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (mode in PerformanceMode.entries) {
+                    val selected = mode == perfMode
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) Color(0xFF0B2530) else Color(0xFF0F1420))
+                            .border(
+                                width = 1.dp,
+                                color = if (selected) Color(0xFF00E5FF) else Color(0xFF232D42),
+                                shape = RoundedCornerShape(10.dp),
+                            )
+                            .clickable { ScannerState.setPerformanceMode(mode) }
+                            .padding(vertical = 10.dp, horizontal = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = mode.label,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (selected) Color(0xFF00E5FF) else Color.White,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = mode.subtitle,
+                            fontSize = 10.sp,
+                            color = Color(0xFF94A3B8),
+                        )
+                    }
+                }
+            }
+        }
+
         // Detection toggles
         SectionCard {
             Text(
-                text = "偵測選項",
+                text = "識別增強選項",
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = Color.White,
             )
             Spacer(Modifier.height(8.dp))
             ToggleRow(
-                title = "人臉偵測（青色框）",
-                subtitle = "支援同時框選畫面中多個臉部",
+                title = "人像識別增強（青色框）",
+                subtitle = "支援小臉縮圖、側臉角度補償與頭頂髮際框選",
                 checked = detectFaces,
                 onCheckedChange = { ScannerState.setDetectFaces(it) },
             )
             ToggleRow(
-                title = "人形偵測（亮綠框）",
-                subtitle = "偵測全身或半身人形輪廓",
+                title = "多人形識別增強（亮綠框）",
+                subtitle = "結合多人語意人形分割＋骨架解剖定位＋防閃爍追蹤",
                 checked = detectBodies,
                 onCheckedChange = { ScannerState.setDetectBodies(it) },
             )

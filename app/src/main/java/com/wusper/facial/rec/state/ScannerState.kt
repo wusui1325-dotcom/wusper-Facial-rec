@@ -1,14 +1,13 @@
 package com.wusper.facial.rec.state
 
 import com.wusper.facial.rec.model.DetectedBox
+import com.wusper.facial.rec.model.PerformanceMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.CopyOnWriteArrayList
 
 object ScannerState {
-    const val DEFAULT_SCAN_INTERVAL_MS = 50L
-
     private val _isAccessibilityEnabled = MutableStateFlow(false)
     val isAccessibilityEnabled: StateFlow<Boolean> = _isAccessibilityEnabled.asStateFlow()
 
@@ -27,8 +26,8 @@ object ScannerState {
     private val _showHud = MutableStateFlow(false)
     val showHud: StateFlow<Boolean> = _showHud.asStateFlow()
 
-    private val _scanIntervalMs = MutableStateFlow(DEFAULT_SCAN_INTERVAL_MS)
-    val scanIntervalMs: StateFlow<Long> = _scanIntervalMs.asStateFlow()
+    private val _performanceMode = MutableStateFlow(PerformanceMode.BALANCED)
+    val performanceMode: StateFlow<PerformanceMode> = _performanceMode.asStateFlow()
 
     private val _detectedBoxes = MutableStateFlow<List<DetectedBox>>(emptyList())
     val detectedBoxes: StateFlow<List<DetectedBox>> = _detectedBoxes.asStateFlow()
@@ -38,6 +37,9 @@ object ScannerState {
 
     private val _targetCount = MutableStateFlow(0)
     val targetCount: StateFlow<Int> = _targetCount.asStateFlow()
+
+    private val _isIdleSaving = MutableStateFlow(false)
+    val isIdleSaving: StateFlow<Boolean> = _isIdleSaving.asStateFlow()
 
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
 
@@ -63,6 +65,7 @@ object ScannerState {
         _isScanning.value = scanning
         if (!scanning) {
             _isPaused.value = false
+            _isIdleSaving.value = false
             updateDetections(emptyList(), 0L)
         } else {
             notifyOverlay()
@@ -72,6 +75,7 @@ object ScannerState {
     fun setPaused(paused: Boolean) {
         _isPaused.value = paused
         if (paused) {
+            _isIdleSaving.value = false
             updateDetections(emptyList(), 0L)
         } else {
             notifyOverlay()
@@ -89,6 +93,14 @@ object ScannerState {
     fun setShowHud(show: Boolean) {
         _showHud.value = show
         notifyOverlay()
+    }
+
+    fun setPerformanceMode(mode: PerformanceMode) {
+        _performanceMode.value = mode
+    }
+
+    fun setIdleSaving(idle: Boolean) {
+        _isIdleSaving.value = idle
     }
 
     fun updateDetections(boxes: List<DetectedBox>, latencyMs: Long) {

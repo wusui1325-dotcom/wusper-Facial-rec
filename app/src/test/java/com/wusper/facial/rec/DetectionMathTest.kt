@@ -1,5 +1,7 @@
 package com.wusper.facial.rec
 
+import com.wusper.facial.rec.model.BoxTracker
+import com.wusper.facial.rec.model.DetectedBox
 import com.wusper.facial.rec.model.DetectionMath
 import com.wusper.facial.rec.model.LandmarkPoint
 import com.wusper.facial.rec.model.TargetKind
@@ -12,57 +14,95 @@ import org.junit.Test
 class DetectionMathTest {
 
     @Test
-    fun computeCaptureSize_scalesAndReturnsEvenDimensions() {
-        val cap = DetectionMath.computeCaptureSize(1080, 2400, maxEdge = 640)
-        assertEquals(640, cap.height)
-        assertEquals(0, cap.width % 2)
-        assertEquals(0, cap.height % 2)
-        assertTrue(cap.width in 280..296)
+    fun computeCaptureSize_alignsTo16Px() {
+        val cap = DetectionMath.computeCaptureSize(1080, 2400, maxEdge = 576)
+        assertEquals(576, cap.height)
+        assertEquals(0, cap.width % 16)
+        assertEquals(0, cap.height % 16)
     }
 
     @Test
-    fun scaleBoxToScreen_mapsCoordinatesAccurately() {
-        val box = DetectionMath.scaleBoxToScreen(
-            left = 100f,
-            top = 200f,
-            right = 200f,
-            bottom = 400f,
-            srcWidth = 400,
-            srcHeight = 800,
-            dstWidth = 1080,
-            dstHeight = 2160,
-            kind = TargetKind.FACE,
-            label = "人臉",
-        )
-        assertEquals(270f, box.left, 0.5f)
-        assertEquals(540f, box.top, 0.5f)
-        assertEquals(540f, box.right, 0.5f)
-        assertEquals(1080f, box.bottom, 0.5f)
+    fun enhanceFaceBox_addsPortraitHeadroomAndProfileMargin() {
+        val out = DetectionMath.enhanceFaceBox(100f, 100f, 200f, 200f, 500, 800, yawDeg = 30f)
+        assertTrue(out[0] < 92f)
+        assertTrue(out[1] < 80f) // crown headroom
+        assertTrue(out[2] > 208f)
+        assertTrue(out[3] > 204f)
     }
 
     @Test
-    fun poseLandmarksToBox_buildsPaddedBoxForVisibleLandmarks() {
+    fun poseLandmarksToBox_anatomicallyExpandsHeadAndShoulders() {
         val points = listOf(
-            LandmarkPoint(100f, 100f, 0.9f),
-            LandmarkPoint(200f, 100f, 0.85f),
-            LandmarkPoint(120f, 300f, 0.8f),
-            LandmarkPoint(180f, 300f, 0.75f),
+            LandmarkPoint(DetectionMath.LANDMARK_NOSE, 150f, 120f, 0.9f),
+            LandmarkPoint(DetectionMath.LANDMARK_LEFT_SHOULDER, 110f, 180f, 0.85f),
+            LandmarkPoint(DetectionMath.LANDMARK_RIGHT_SHOULDER, 190f, 180f, 0.85f),
+            LandmarkPoint(DetectionMath.LANDMARK_LEFT_HIP, 120f, 300f, 0.75f),
         )
         val box = DetectionMath.poseLandmarksToBox(points, srcWidth = 400, srcHeight = 600)
         assertNotNull(box)
-        assertTrue(box!!.left < 100f)
-        assertTrue(box.right > 200f)
-        assertTrue(box.top < 100f)
+        assertTrue(box!!.top < 95f) // expanded above nose for crown
+        assertTrue(box.left < 95f)
+        assertTrue(box.right > 205f)
         assertTrue(box.bottom > 300f)
     }
 
     @Test
     fun poseLandmarksToBox_returnsNullWhenTooFewVisible() {
         val points = listOf(
-            LandmarkPoint(100f, 100f, 0.9f),
-            LandmarkPoint(200f, 100f, 0.2f),
-            LandmarkPoint(120f, 300f, 0.1f),
+            LandmarkPoint(DetectionMath.LANDMARK_NOSE, 100f, 100f, 0.9f),
+            LandmarkPoint(DetectionMath.LANDMARK_LEFT_SHOULDER, 200f, 100f, 0.2f),
         )
         assertNull(DetectionMath.poseLandmarksToBox(points, srcWidth = 400, srcHeight = 600))
+    }
+
+    @Test
+    fun extractMaskPersonBoxes_findsMultipleSeparatePeople() {
+        val w = 64
+        val h = 64
+        val mask = FloatArray(w * h)
+        // Person 1 on left (x: 4..18, y: 10..50)
+        for (y in 10..50) {
+            for (x in 4..18) {
+                mask[y * w + x] = 0.95f
+            }
+        }
+        // Person 2 on right (x: 40..58, y: 12..54)
+        for (y in 12..54) {
+            for (x in 40..58) {
+                mask[y * w + x] = 0.90f
+            }
+        }
+        val boxes = DetectionMath.extractMaskPersonBoxes(mask, w, h, gridMaxDim = 64)
+        assertEquals(2, boxes.size)
+    }
+
+    @Test
+    fun boxTracker_smoothsAndHoldsBrieflyWithoutFlicker() {
+        val tracker = BoxTracker(smoothAlpha = 0.5f, holdDurationMs = 150L)
+        val b1 = DetectedBox(100f, 100f, 200f, 200f, TargetKind.FACE, "人像", 1f, trackingId = 7)
+        val b2 = DetectedBox(120f, 100f, 220f, 200f, TargetKind.FACE, "人像", 1f, trackingId = 7)
+
+        val r1 = tracker.update(listOf(b1), nowMs = 1000L)
+        assertEquals(100f, r1[0].left, 0.1f)
+
+        val r2 = tracker.update(listOf(b2), nowMs = 1050L)
+        assertEquals(110f, r2[0].left, 0.1f) // EMA smoothed halfway
+
+        // Temporarily missed at +100ms -> still held
+        val r3 = tracker.update(emptyList(), nowMs = 1150L)
+        assertEquals(1, r3.size)
+
+        // Expired after holdDurationMs -> cleared
+        val r4 = tracker.update(emptyList(), nowMs = 1300L)
+        assertEquals(0, r4.size)
+    }
+
+    @Test
+    fun computeFingerprintDiff_distinguishesStaticAndMovingFrames() {
+        val a = IntArray(144) { 100 }
+        val b = IntArray(144) { 101 }
+        val c = IntArray(144) { 140 }
+        assertTrue(DetectionMath.computeFingerprintDiff(a, b) < 2.2f)
+        assertTrue(DetectionMath.computeFingerprintDiff(a, c) > 20f)
     }
 }

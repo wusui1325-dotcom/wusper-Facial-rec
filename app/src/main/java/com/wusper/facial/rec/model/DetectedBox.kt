@@ -1,6 +1,7 @@
 package com.wusper.facial.rec.model
 
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -48,6 +49,20 @@ data class LandmarkPoint(
     val likelihood: Float,
 )
 
+data class SkeletonJoint(
+    val type: Int,
+    val x: Float,
+    val y: Float,
+    val likelihood: Float,
+)
+
+data class DetectedSkeleton(
+    val joints: Map<Int, SkeletonJoint>,
+    val headCenterX: Float? = null,
+    val headCenterY: Float? = null,
+    val headRadius: Float? = null,
+)
+
 object DetectionMath {
 
     // Pose landmark type constants matching ML Kit PoseLandmark
@@ -58,8 +73,45 @@ object DetectionMath {
     const val LANDMARK_RIGHT_EAR = 8
     const val LANDMARK_LEFT_SHOULDER = 11
     const val LANDMARK_RIGHT_SHOULDER = 12
+    const val LANDMARK_LEFT_ELBOW = 13
+    const val LANDMARK_RIGHT_ELBOW = 14
+    const val LANDMARK_LEFT_WRIST = 15
+    const val LANDMARK_RIGHT_WRIST = 16
     const val LANDMARK_LEFT_HIP = 23
     const val LANDMARK_RIGHT_HIP = 24
+    const val LANDMARK_LEFT_KNEE = 25
+    const val LANDMARK_RIGHT_KNEE = 26
+    const val LANDMARK_LEFT_ANKLE = 27
+    const val LANDMARK_RIGHT_ANKLE = 28
+
+    // Classic stick-figure limb & torso bone segments
+    val SKELETON_BONES: List<Pair<Int, Int>> = listOf(
+        LANDMARK_LEFT_SHOULDER to LANDMARK_RIGHT_SHOULDER,
+        LANDMARK_LEFT_HIP to LANDMARK_RIGHT_HIP,
+        LANDMARK_LEFT_SHOULDER to LANDMARK_LEFT_ELBOW,
+        LANDMARK_LEFT_ELBOW to LANDMARK_LEFT_WRIST,
+        LANDMARK_RIGHT_SHOULDER to LANDMARK_RIGHT_ELBOW,
+        LANDMARK_RIGHT_ELBOW to LANDMARK_RIGHT_WRIST,
+        LANDMARK_LEFT_HIP to LANDMARK_LEFT_KNEE,
+        LANDMARK_LEFT_KNEE to LANDMARK_LEFT_ANKLE,
+        LANDMARK_RIGHT_HIP to LANDMARK_RIGHT_KNEE,
+        LANDMARK_RIGHT_KNEE to LANDMARK_RIGHT_ANKLE,
+    )
+
+    val SKELETON_JOINT_TYPES: Set<Int> = setOf(
+        LANDMARK_LEFT_SHOULDER,
+        LANDMARK_RIGHT_SHOULDER,
+        LANDMARK_LEFT_ELBOW,
+        LANDMARK_RIGHT_ELBOW,
+        LANDMARK_LEFT_WRIST,
+        LANDMARK_RIGHT_WRIST,
+        LANDMARK_LEFT_HIP,
+        LANDMARK_RIGHT_HIP,
+        LANDMARK_LEFT_KNEE,
+        LANDMARK_RIGHT_KNEE,
+        LANDMARK_LEFT_ANKLE,
+        LANDMARK_RIGHT_ANKLE,
+    )
 
     fun computeCaptureSize(screenWidth: Int, screenHeight: Int, maxEdge: Int = 576): CaptureSize {
         val safeW = max(16, screenWidth)
@@ -68,7 +120,6 @@ object DetectionMath {
         val scale = if (longest > maxEdge) maxEdge.toFloat() / longest.toFloat() else 1f
         val rawW = (safeW * scale).roundToInt()
         val rawH = (safeH * scale).roundToInt()
-        // Align to 16px multiples for optimal ImageReader stride & GPU/SIMD throughput
         val alignedW = max(16, (rawW / 16) * 16)
         val alignedH = max(16, (rawH / 16) * 16)
         return CaptureSize(alignedW, alignedH)
@@ -106,10 +157,6 @@ object DetectionMath {
         )
     }
 
-    /**
-     * Enhances raw ML Kit face bounding box into a full portrait head box
-     * (adds crown/hair headroom and slight side margin for ears/profile rotation).
-     */
     fun enhanceFaceBox(
         left: Float,
         top: Float,
@@ -124,7 +171,7 @@ object DetectionMath {
         val profileBoost = (abs(yawDeg) / 45f).coerceIn(0f, 1f) * 0.08f
         val padLeft = w * (0.08f + profileBoost)
         val padRight = w * (0.08f + profileBoost)
-        val padTop = h * 0.24f // include hair / top of head
+        val padTop = h * 0.24f
         val padBottom = h * 0.06f
         return floatArrayOf(
             (left - padLeft).coerceIn(0f, srcWidth.toFloat()),
@@ -134,10 +181,6 @@ object DetectionMath {
         )
     }
 
-    /**
-     * Anatomically expands pose landmarks into a full human silhouette bounding box
-     * (properly covers top of head above eyes/nose and outer shoulders/arms).
-     */
     fun poseLandmarksToBox(
         points: List<LandmarkPoint>,
         srcWidth: Int,
@@ -157,7 +200,6 @@ object DetectionMath {
         var maxY = Float.MIN_VALUE
         var sumConf = 0f
 
-        var nose: LandmarkPoint? = null
         var leftShoulder: LandmarkPoint? = null
         var rightShoulder: LandmarkPoint? = null
         var headTopY = Float.MAX_VALUE
@@ -170,11 +212,7 @@ object DetectionMath {
             sumConf += p.likelihood
 
             when (p.type) {
-                LANDMARK_NOSE -> {
-                    nose = p
-                    headTopY = min(headTopY, p.y)
-                }
-                LANDMARK_LEFT_EYE, LANDMARK_RIGHT_EYE, LANDMARK_LEFT_EAR, LANDMARK_RIGHT_EAR -> {
+                LANDMARK_NOSE, LANDMARK_LEFT_EYE, LANDMARK_RIGHT_EYE, LANDMARK_LEFT_EAR, LANDMARK_RIGHT_EAR -> {
                     headTopY = min(headTopY, p.y)
                 }
                 LANDMARK_LEFT_SHOULDER -> leftShoulder = p
@@ -186,7 +224,6 @@ object DetectionMath {
         val h = maxY - minY
         if (w < 10f || h < 12f) return null
 
-        // Anatomical shoulder width estimate for head-crown and side-margin expansion
         val shoulderSpan = if (leftShoulder != null && rightShoulder != null) {
             abs(leftShoulder.x - rightShoulder.x)
         } else {
@@ -216,10 +253,73 @@ object DetectionMath {
     }
 
     /**
-     * Fast zero-GC-friendly connected-components bounding-box extractor for
-     * ML Kit Selfie Segmentation float masks. Detects MULTIPLE people simultaneously
-     * (including side/back views and partial bodies) in < 0.5ms.
+     * Converts ML Kit pose landmarks into screen-mapped stick-figure joints + head circle.
      */
+    fun buildScreenSkeleton(
+        points: List<LandmarkPoint>,
+        srcWidth: Int,
+        srcHeight: Int,
+        dstWidth: Int,
+        dstHeight: Int,
+        minLikelihood: Float = 0.42f,
+    ): DetectedSkeleton? {
+        val sx = dstWidth.toFloat() / max(1, srcWidth).toFloat()
+        val sy = dstHeight.toFloat() / max(1, srcHeight).toFloat()
+
+        val mapped = HashMap<Int, SkeletonJoint>(18)
+        for (p in points) {
+            if (p.likelihood < minLikelihood) continue
+            if (p.x < -srcWidth * 0.1f || p.x > srcWidth * 1.1f || p.y < -srcHeight * 0.1f || p.y > srcHeight * 1.1f) {
+                continue
+            }
+            mapped[p.type] = SkeletonJoint(
+                type = p.type,
+                x = (p.x * sx).coerceIn(0f, dstWidth.toFloat()),
+                y = (p.y * sy).coerceIn(0f, dstHeight.toFloat()),
+                likelihood = p.likelihood,
+            )
+        }
+
+        // Require at least 3 body joints (excluding face-only points) to draw a meaningful stick figure
+        val bodyJointCount = mapped.keys.count { it in SKELETON_JOINT_TYPES }
+        if (bodyJointCount < 3) return null
+
+        val nose = mapped[LANDMARK_NOSE]
+        val lEye = mapped[LANDMARK_LEFT_EYE]
+        val rEye = mapped[LANDMARK_RIGHT_EYE]
+        val lEar = mapped[LANDMARK_LEFT_EAR]
+        val rEar = mapped[LANDMARK_RIGHT_EAR]
+        val lSh = mapped[LANDMARK_LEFT_SHOULDER]
+        val rSh = mapped[LANDMARK_RIGHT_SHOULDER]
+
+        var headX: Float? = null
+        var headY: Float? = null
+        var headR: Float? = null
+
+        val headAnchorX = nose?.x ?: if (lEye != null && rEye != null) (lEye.x + rEye.x) * 0.5f else null
+        val headAnchorY = nose?.y ?: if (lEye != null && rEye != null) (lEye.y + rEye.y) * 0.5f else null
+
+        if (headAnchorX != null && headAnchorY != null) {
+            headX = headAnchorX
+            headY = headAnchorY
+            val earSpan = if (lEar != null && rEar != null) hypot(lEar.x - rEar.x, lEar.y - rEar.y) else 0f
+            val shSpan = if (lSh != null && rSh != null) hypot(lSh.x - rSh.x, lSh.y - rSh.y) else 0f
+            val rawRadius = when {
+                earSpan > 8f -> earSpan * 0.62f
+                shSpan > 16f -> shSpan * 0.30f
+                else -> 24f
+            }
+            headR = rawRadius.coerceIn(14f, min(dstWidth, dstHeight) * 0.14f)
+        }
+
+        return DetectedSkeleton(
+            joints = mapped,
+            headCenterX = headX,
+            headCenterY = headY,
+            headRadius = headR,
+        )
+    }
+
     fun extractMaskPersonBoxes(
         maskValues: FloatArray,
         maskWidth: Int,
@@ -286,7 +386,6 @@ object DetectionMath {
                 count++
                 confSum += confGrid[cur]
 
-                // 4-connected neighbors
                 if (cx > 0) {
                     val n = cur - 1
                     if (active[n] && !visited[n]) { visited[n] = true; queue[tail++] = n }
@@ -345,10 +444,6 @@ object DetectionMath {
         return if (unionArea > 0f) interArea / unionArea else 0f
     }
 
-    /**
-     * Deduplicates overlapping PERSON boxes (e.g. from Selfie Segmentation + Pose)
-     * while keeping FACE boxes separate from PERSON boxes.
-     */
     fun deduplicatePersonBoxes(boxes: List<DetectedBox>, iouThreshold: Float = 0.42f): List<DetectedBox> {
         if (boxes.size <= 1) return boxes
         val sorted = boxes.sortedByDescending { it.confidence * 0.7f + (it.area / 1_000_000f) * 0.3f }
@@ -358,7 +453,6 @@ object DetectionMath {
             for (i in kept.indices) {
                 val existing = kept[i]
                 if (iou(existing, candidate) >= iouThreshold) {
-                    // Blend slightly toward union for tighter full-body coverage
                     kept[i] = existing.copy(
                         left = min(existing.left, candidate.left) * 0.35f + existing.left * 0.65f,
                         top = min(existing.top, candidate.top) * 0.35f + existing.top * 0.65f,
@@ -375,10 +469,6 @@ object DetectionMath {
         return kept
     }
 
-    /**
-     * Computes mean absolute difference between two sparse luma fingerprints
-     * to skip redundant ML inference when the screen is static.
-     */
     fun computeFingerprintDiff(prev: IntArray, curr: IntArray): Float {
         if (prev.size != curr.size || prev.isEmpty()) return 255f
         var sum = 0L
@@ -389,11 +479,6 @@ object DetectionMath {
     }
 }
 
-/**
- * Temporal bounding-box tracker:
- * - Exponential Moving Average (EMA) smoothing to eliminate 20Hz jitter
- * - Short grace-period hold (160ms) to prevent box flicker during scrolling/blinks
- */
 class BoxTracker(
     private val smoothAlpha: Float = 0.58f,
     private val holdDurationMs: Long = 160L,
@@ -447,7 +532,6 @@ class BoxTracker(
             }
         }
 
-        // Retain recently seen unmatched boxes briefly to eliminate flicker
         for (i in tracks.indices) {
             if (i !in matchedTrackIndices) {
                 val entry = tracks[i]
@@ -465,5 +549,79 @@ class BoxTracker(
     @Synchronized
     fun clear() {
         tracks.clear()
+    }
+}
+
+/**
+ * EMA temporal smoother + short hold for stick-figure skeleton joints.
+ */
+class SkeletonTracker(
+    private val smoothAlpha: Float = 0.62f,
+    private val holdDurationMs: Long = 160L,
+) {
+    private var lastSkeleton: DetectedSkeleton? = null
+    private var lastSeenMs: Long = 0L
+
+    @Synchronized
+    fun update(current: DetectedSkeleton?, nowMs: Long): DetectedSkeleton? {
+        if (current == null) {
+            val prev = lastSkeleton ?: return null
+            return if (nowMs - lastSeenMs <= holdDurationMs) {
+                prev
+            } else {
+                lastSkeleton = null
+                null
+            }
+        }
+
+        val prev = lastSkeleton
+        val result = if (prev == null) {
+            current
+        } else {
+            val a = smoothAlpha
+            val smoothedJoints = HashMap<Int, SkeletonJoint>(current.joints.size)
+            for ((type, joint) in current.joints) {
+                val old = prev.joints[type]
+                if (old != null) {
+                    smoothedJoints[type] = joint.copy(
+                        x = old.x + (joint.x - old.x) * a,
+                        y = old.y + (joint.y - old.y) * a,
+                    )
+                } else {
+                    smoothedJoints[type] = joint
+                }
+            }
+            val hx = if (current.headCenterX != null && prev.headCenterX != null) {
+                prev.headCenterX + (current.headCenterX - prev.headCenterX) * a
+            } else {
+                current.headCenterX
+            }
+            val hy = if (current.headCenterY != null && prev.headCenterY != null) {
+                prev.headCenterY + (current.headCenterY - prev.headCenterY) * a
+            } else {
+                current.headCenterY
+            }
+            val hr = if (current.headRadius != null && prev.headRadius != null) {
+                prev.headRadius + (current.headRadius - prev.headRadius) * a
+            } else {
+                current.headRadius
+            }
+            DetectedSkeleton(
+                joints = smoothedJoints,
+                headCenterX = hx,
+                headCenterY = hy,
+                headRadius = hr,
+            )
+        }
+
+        lastSkeleton = result
+        lastSeenMs = nowMs
+        return result
+    }
+
+    @Synchronized
+    fun clear() {
+        lastSkeleton = null
+        lastSeenMs = 0L
     }
 }

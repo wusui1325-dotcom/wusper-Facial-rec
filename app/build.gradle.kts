@@ -16,10 +16,10 @@ android {
         targetSdk = 36
         versionCode = (findProperty("versionCode") as String?)?.toIntOrNull()
             ?: System.getenv("VERSION_CODE")?.toIntOrNull()
-            ?: 10100
+            ?: 10200
         versionName = (findProperty("versionName") as String?)
             ?: System.getenv("VERSION_NAME")
-            ?: "1.1.0"
+            ?: "1.2.0"
     }
 
     signingConfigs {

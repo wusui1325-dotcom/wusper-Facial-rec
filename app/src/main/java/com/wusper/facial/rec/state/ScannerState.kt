@@ -1,6 +1,7 @@
 package com.wusper.facial.rec.state
 
 import com.wusper.facial.rec.model.DetectedBox
+import com.wusper.facial.rec.model.DetectedSkeleton
 import com.wusper.facial.rec.model.PerformanceMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,6 +24,9 @@ object ScannerState {
     private val _detectBodies = MutableStateFlow(true)
     val detectBodies: StateFlow<Boolean> = _detectBodies.asStateFlow()
 
+    private val _drawSkeleton = MutableStateFlow(true)
+    val drawSkeleton: StateFlow<Boolean> = _drawSkeleton.asStateFlow()
+
     private val _showHud = MutableStateFlow(false)
     val showHud: StateFlow<Boolean> = _showHud.asStateFlow()
 
@@ -31,6 +35,9 @@ object ScannerState {
 
     private val _detectedBoxes = MutableStateFlow<List<DetectedBox>>(emptyList())
     val detectedBoxes: StateFlow<List<DetectedBox>> = _detectedBoxes.asStateFlow()
+
+    private val _detectedSkeleton = MutableStateFlow<DetectedSkeleton?>(null)
+    val detectedSkeleton: StateFlow<DetectedSkeleton?> = _detectedSkeleton.asStateFlow()
 
     private val _lastLatencyMs = MutableStateFlow(0L)
     val lastLatencyMs: StateFlow<Long> = _lastLatencyMs.asStateFlow()
@@ -66,7 +73,7 @@ object ScannerState {
         if (!scanning) {
             _isPaused.value = false
             _isIdleSaving.value = false
-            updateDetections(emptyList(), 0L)
+            updateDetections(emptyList(), null, 0L)
         } else {
             notifyOverlay()
         }
@@ -76,7 +83,7 @@ object ScannerState {
         _isPaused.value = paused
         if (paused) {
             _isIdleSaving.value = false
-            updateDetections(emptyList(), 0L)
+            updateDetections(emptyList(), null, 0L)
         } else {
             notifyOverlay()
         }
@@ -88,6 +95,14 @@ object ScannerState {
 
     fun setDetectBodies(enabled: Boolean) {
         _detectBodies.value = enabled
+    }
+
+    fun setDrawSkeleton(enabled: Boolean) {
+        _drawSkeleton.value = enabled
+        if (!enabled) {
+            _detectedSkeleton.value = null
+        }
+        notifyOverlay()
     }
 
     fun setShowHud(show: Boolean) {
@@ -103,8 +118,9 @@ object ScannerState {
         _isIdleSaving.value = idle
     }
 
-    fun updateDetections(boxes: List<DetectedBox>, latencyMs: Long) {
+    fun updateDetections(boxes: List<DetectedBox>, skeleton: DetectedSkeleton?, latencyMs: Long) {
         _detectedBoxes.value = boxes
+        _detectedSkeleton.value = skeleton
         _targetCount.value = boxes.size
         _lastLatencyMs.value = latencyMs
         notifyOverlay()

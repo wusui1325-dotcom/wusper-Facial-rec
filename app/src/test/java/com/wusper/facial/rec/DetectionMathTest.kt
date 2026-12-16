@@ -4,6 +4,7 @@ import com.wusper.facial.rec.model.BoxTracker
 import com.wusper.facial.rec.model.DetectedBox
 import com.wusper.facial.rec.model.DetectionMath
 import com.wusper.facial.rec.model.LandmarkPoint
+import com.wusper.facial.rec.model.SkeletonTracker
 import com.wusper.facial.rec.model.TargetKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -104,5 +105,50 @@ class DetectionMathTest {
         val c = IntArray(144) { 140 }
         assertTrue(DetectionMath.computeFingerprintDiff(a, b) < 2.2f)
         assertTrue(DetectionMath.computeFingerprintDiff(a, c) > 20f)
+    }
+
+    @Test
+    fun buildScreenSkeleton_mapsJointsAndHeadCircle() {
+        val points = listOf(
+            LandmarkPoint(DetectionMath.LANDMARK_NOSE, 200f, 100f, 0.95f),
+            LandmarkPoint(DetectionMath.LANDMARK_LEFT_SHOULDER, 160f, 160f, 0.9f),
+            LandmarkPoint(DetectionMath.LANDMARK_RIGHT_SHOULDER, 240f, 160f, 0.9f),
+            LandmarkPoint(DetectionMath.LANDMARK_LEFT_HIP, 170f, 280f, 0.85f),
+            LandmarkPoint(DetectionMath.LANDMARK_RIGHT_HIP, 230f, 280f, 0.85f),
+        )
+        val skel = DetectionMath.buildScreenSkeleton(points, 400, 600, 800, 1200)
+        assertNotNull(skel)
+        assertEquals(400f, skel!!.headCenterX!!, 0.5f)
+        assertEquals(200f, skel.headCenterY!!, 0.5f)
+        assertTrue(skel.headRadius!! > 20f)
+        assertEquals(320f, skel.joints[DetectionMath.LANDMARK_LEFT_SHOULDER]!!.x, 0.5f)
+    }
+
+    @Test
+    fun skeletonTracker_smoothsAndExpiresCleanly() {
+        val tracker = SkeletonTracker(smoothAlpha = 0.5f, holdDurationMs = 150L)
+        val pts1 = listOf(
+            LandmarkPoint(DetectionMath.LANDMARK_NOSE, 100f, 100f, 0.95f),
+            LandmarkPoint(DetectionMath.LANDMARK_LEFT_SHOULDER, 80f, 160f, 0.9f),
+            LandmarkPoint(DetectionMath.LANDMARK_RIGHT_SHOULDER, 120f, 160f, 0.9f),
+            LandmarkPoint(DetectionMath.LANDMARK_LEFT_HIP, 90f, 260f, 0.9f),
+        )
+        val pts2 = listOf(
+            LandmarkPoint(DetectionMath.LANDMARK_NOSE, 120f, 100f, 0.95f),
+            LandmarkPoint(DetectionMath.LANDMARK_LEFT_SHOULDER, 100f, 160f, 0.9f),
+            LandmarkPoint(DetectionMath.LANDMARK_RIGHT_SHOULDER, 140f, 160f, 0.9f),
+            LandmarkPoint(DetectionMath.LANDMARK_LEFT_HIP, 110f, 260f, 0.9f),
+        )
+        val s1 = DetectionMath.buildScreenSkeleton(pts1, 400, 600, 400, 600)
+        val s2 = DetectionMath.buildScreenSkeleton(pts2, 400, 600, 400, 600)
+
+        val r1 = tracker.update(s1, 1000L)
+        assertEquals(100f, r1!!.headCenterX!!, 0.1f)
+
+        val r2 = tracker.update(s2, 1050L)
+        assertEquals(110f, r2!!.headCenterX!!, 0.1f)
+
+        assertNotNull(tracker.update(null, 1150L))
+        assertNull(tracker.update(null, 1300L))
     }
 }

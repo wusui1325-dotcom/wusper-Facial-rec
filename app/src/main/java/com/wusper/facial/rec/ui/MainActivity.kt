@@ -149,6 +149,7 @@ private fun MainScreen(
     val isIdleSaving by ScannerState.isIdleSaving.collectAsState()
     val detectFaces by ScannerState.detectFaces.collectAsState()
     val detectBodies by ScannerState.detectBodies.collectAsState()
+    val drawSkeleton by ScannerState.drawSkeleton.collectAsState()
     val showHud by ScannerState.showHud.collectAsState()
     val perfMode by ScannerState.performanceMode.collectAsState()
     val targetCount by ScannerState.targetCount.collectAsState()
@@ -390,6 +391,12 @@ private fun MainScreen(
                 subtitle = "結合多人語意人形分割＋骨架解剖定位＋防閃爍追蹤",
                 checked = detectBodies,
                 onCheckedChange = { ScannerState.setDetectBodies(it) },
+            )
+            ToggleRow(
+                title = "火柴人骨骼繪畫（黃色骨骼）",
+                subtitle = "即時繪製頭部圓框、脊椎與四肢關節火柴人骨架",
+                checked = drawSkeleton,
+                onCheckedChange = { ScannerState.setDrawSkeleton(it) },
             )
             ToggleRow(
                 title = "顯示右上角延遲 HUD",

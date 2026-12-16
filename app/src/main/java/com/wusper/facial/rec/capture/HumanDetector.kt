@@ -16,8 +16,10 @@ import com.google.mlkit.vision.segmentation.SegmentationMask
 import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
 import com.wusper.facial.rec.model.BoxTracker
 import com.wusper.facial.rec.model.DetectedBox
+import com.wusper.facial.rec.model.DetectedSkeleton
 import com.wusper.facial.rec.model.DetectionMath
 import com.wusper.facial.rec.model.LandmarkPoint
+import com.wusper.facial.rec.model.SkeletonTracker
 import com.wusper.facial.rec.model.TargetKind
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -54,11 +56,13 @@ class HumanDetector {
     )
 
     private val boxTracker = BoxTracker(smoothAlpha = 0.58f, holdDurationMs = 160L)
+    private val skeletonTracker = SkeletonTracker(smoothAlpha = 0.62f, holdDurationMs = 160L)
     private var reusableMaskFloats = FloatArray(0)
     private var frameCounter = 0L
 
     fun resetTracking() {
         boxTracker.clear()
+        skeletonTracker.clear()
         frameCounter = 0L
     }
 
@@ -68,11 +72,13 @@ class HumanDetector {
         screenHeight: Int,
         detectFaces: Boolean,
         detectBodies: Boolean,
-        onComplete: (List<DetectedBox>) -> Unit,
+        drawSkeleton: Boolean,
+        onComplete: (List<DetectedBox>, DetectedSkeleton?) -> Unit,
     ) {
-        if (!detectFaces && !detectBodies) {
+        if (!detectFaces && !detectBodies && !drawSkeleton) {
             boxTracker.clear()
-            onComplete(emptyList())
+            skeletonTracker.clear()
+            onComplete(emptyList(), null)
             return
         }
 
@@ -87,14 +93,16 @@ class HumanDetector {
             null
         }
 
-        // Run fast multi-person Selfie Segmentation on every active frame;
-        // interleave Pose Detection every 2nd active frame to boost skeleton accuracy while saving ~35% CPU/GPU power.
         val segTask: Task<SegmentationMask>? = if (detectBodies) {
             selfieSegmenter.process(inputImage)
         } else {
             null
         }
-        val poseTask: Task<Pose>? = if (detectBodies && (tick % 2L == 0L)) {
+
+        // Run Pose on every active frame when stick-figure skeleton is enabled for silky 20 FPS animation;
+        // otherwise interleave every 2nd active frame to save power.
+        val runPose = drawSkeleton || (detectBodies && (tick % 2L == 0L))
+        val poseTask: Task<Pose>? = if (runPose) {
             poseDetector.process(inputImage)
         } else {
             null
@@ -108,6 +116,7 @@ class HumanDetector {
         Tasks.whenAllComplete(tasks).addOnCompleteListener(mlExecutor) {
             val faceBoxes = ArrayList<DetectedBox>()
             val rawPersonBoxes = ArrayList<DetectedBox>()
+            var rawSkeleton: DetectedSkeleton? = null
 
             if (faceTask != null && faceTask.isSuccessful) {
                 val faces = faceTask.result ?: emptyList()
@@ -192,43 +201,57 @@ class HumanDetector {
                             likelihood = lm.inFrameLikelihood,
                         )
                     }
-                    val personBox = DetectionMath.poseLandmarksToBox(
-                        points = landmarks,
-                        srcWidth = srcW,
-                        srcHeight = srcH,
-                    )
-                    if (personBox != null) {
-                        rawPersonBoxes.add(
-                            DetectionMath.scaleBoxToScreen(
-                                left = personBox.left,
-                                top = personBox.top,
-                                right = personBox.right,
-                                bottom = personBox.bottom,
-                                srcWidth = srcW,
-                                srcHeight = srcH,
-                                dstWidth = screenWidth,
-                                dstHeight = screenHeight,
-                                kind = TargetKind.PERSON,
-                                label = "人形",
-                                confidence = personBox.confidence,
-                            ),
+                    if (detectBodies) {
+                        val personBox = DetectionMath.poseLandmarksToBox(
+                            points = landmarks,
+                            srcWidth = srcW,
+                            srcHeight = srcH,
+                        )
+                        if (personBox != null) {
+                            rawPersonBoxes.add(
+                                DetectionMath.scaleBoxToScreen(
+                                    left = personBox.left,
+                                    top = personBox.top,
+                                    right = personBox.right,
+                                    bottom = personBox.bottom,
+                                    srcWidth = srcW,
+                                    srcHeight = srcH,
+                                    dstWidth = screenWidth,
+                                    dstHeight = screenHeight,
+                                    kind = TargetKind.PERSON,
+                                    label = "人形",
+                                    confidence = personBox.confidence,
+                                ),
+                            )
+                        }
+                    }
+                    if (drawSkeleton) {
+                        rawSkeleton = DetectionMath.buildScreenSkeleton(
+                            points = landmarks,
+                            srcWidth = srcW,
+                            srcHeight = srcH,
+                            dstWidth = screenWidth,
+                            dstHeight = screenHeight,
                         )
                     }
                 }
             }
 
+            val nowMs = SystemClock.elapsedRealtime()
             val mergedPeople = DetectionMath.deduplicatePersonBoxes(rawPersonBoxes)
             val combined = ArrayList<DetectedBox>(faceBoxes.size + mergedPeople.size)
             combined.addAll(mergedPeople)
             combined.addAll(faceBoxes)
 
-            val tracked = boxTracker.update(combined, SystemClock.elapsedRealtime())
-            onComplete(tracked)
+            val trackedBoxes = boxTracker.update(combined, nowMs)
+            val trackedSkeleton = if (drawSkeleton) skeletonTracker.update(rawSkeleton, nowMs) else null
+            onComplete(trackedBoxes, trackedSkeleton)
         }
     }
 
     fun close() {
         boxTracker.clear()
+        skeletonTracker.clear()
         try { faceDetector.close() } catch (_: Exception) {}
         try { selfieSegmenter.close() } catch (_: Exception) {}
         try { poseDetector.close() } catch (_: Exception) {}

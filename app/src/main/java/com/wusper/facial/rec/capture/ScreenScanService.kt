@@ -422,6 +422,7 @@ class ScreenScanService : Service() {
         val dstH = screenHeight
         val detectFaces = ScannerState.detectFaces.value
         val detectBodies = ScannerState.detectBodies.value
+        val drawSkeleton = ScannerState.drawSkeleton.value
 
         currentDetector.detect(
             bitmap = readyBitmap,
@@ -429,10 +430,11 @@ class ScreenScanService : Service() {
             screenHeight = dstH,
             detectFaces = detectFaces,
             detectBodies = detectBodies,
-        ) { boxes ->
+            drawSkeleton = drawSkeleton,
+        ) { boxes, skeleton ->
             if (isRunning.get() && !ScannerState.isPaused.value) {
                 val elapsed = SystemClock.elapsedRealtime() - startMs
-                ScannerState.updateDetections(boxes, elapsed)
+                ScannerState.updateDetections(boxes, skeleton, elapsed)
                 updateNotification(force = false)
             }
             isProcessing.set(false)
